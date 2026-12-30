@@ -3,7 +3,8 @@
 For every resource block in the module's own .tf files whose type is in the provider schema, list
 the schema's settable arguments and nested blocks the module never sets (directly or through a
 dynamic block), any deprecated argument it still sets, any argument the provider no longer has,
-and a missing timeouts block where the resource supports one. Deliberate gaps are listed, with a
+and a missing timeouts block where the resource supports one. A deprecated argument the module
+leaves out is no gap: setting it is what would be reported. Deliberate gaps are listed, with a
 reason, in .schema-coverage.yaml; an entry that no longer matches a gap is reported too, so the
 file stays honest. Exits 1 when anything is reported.
 
@@ -23,6 +24,9 @@ import yaml
 # Optional and computed in every schema, and never set by a module. tags_all is the provider's own
 # merge of tags and default_tags.
 IGNORED = {"id", "tags_all"}
+
+# Counted and never reported: a deprecated argument or block the module does not set.
+LEFT_OUT = "deprecated, left out"
 META = {"for_each", "count", "depends_on", "lifecycle", "provider", "provisioner", "connection"}
 
 
@@ -70,14 +74,17 @@ def compare(prefix: str, schema_block: dict, body: dict, found: list) -> None:
         if name in IGNORED:
             continue
         if name not in used_attrs:
-            found.append(("missing", f"{prefix}{name}"))
+            found.append((LEFT_OUT if spec.get("deprecated") else "missing", f"{prefix}{name}"))
         elif spec.get("deprecated"):
             found.append(("deprecated", f"{prefix}{name}"))
     for name in sorted(used_attrs - set(attributes) - META):
         found.append(("unknown", f"{prefix}{name}"))
     for name, spec in sorted(block_types.items()):
         if name not in used_blocks:
-            found.append(("no timeouts" if name == "timeouts" else "missing", f"{prefix}{name}"))
+            if spec["block"].get("deprecated"):
+                found.append((LEFT_OUT, f"{prefix}{name}"))
+            else:
+                found.append(("no timeouts" if name == "timeouts" else "missing", f"{prefix}{name}"))
             continue
         if spec["block"].get("deprecated"):
             found.append(("deprecated", f"{prefix}{name}"))
@@ -117,7 +124,7 @@ def main() -> int:
     schema_file, module = Path(sys.argv[1]), Path(sys.argv[2] if len(sys.argv) > 2 else ".")
     schemas = resource_schemas(schema_file)
     exclusions = load_exclusions(module)
-    used_exclusions, problems, checked = set(), [], 0
+    used_exclusions, problems, checked, left_out = set(), [], 0, 0
     for tf in sorted(module.glob("*.tf")):
         with tf.open(encoding="utf-8") as handle:
             parsed = hcl2.load(handle)
@@ -134,6 +141,9 @@ def main() -> int:
                     found: list = []
                     compare("", schemas[rtype]["block"], body, found)
                     for kind, path in found:
+                        if kind == LEFT_OUT:
+                            left_out += 1
+                            continue
                         key = f"{rtype}.{path}"
                         if kind == "missing" and key in exclusions:
                             used_exclusions.add(key)
@@ -143,7 +153,10 @@ def main() -> int:
         problems.append(f".schema-coverage.yaml: {key} is excluded but is not a gap any more; remove the entry")
     for line in problems:
         print(line)
-    print(f"schema coverage: {checked} resource blocks checked, {len(problems)} problems, {len(used_exclusions)} documented exclusions")
+    print(
+        f"schema coverage: {checked} resource blocks checked, {len(problems)} problems, "
+        f"{len(used_exclusions)} documented exclusions, {left_out} deprecated arguments left out"
+    )
     return 1 if problems else 0
 
 
