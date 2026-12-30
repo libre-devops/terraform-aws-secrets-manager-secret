@@ -24,11 +24,15 @@ locals {
       Statement = [
         for statement in s.policy_statements : merge(
           statement.sid == null ? {} : { Sid = statement.sid },
-          {
-            Effect = statement.effect
+          { Effect = statement.effect },
+          # IAM writes "everyone" as the string "*", not as a kind of principal.
+          anytrue([for p in statement.principals : p.type == "*"]) ? { Principal = "*" } : {},
+          anytrue([for p in statement.principals : p.type == "*"]) ? {} : {
             Principal = {
               for type in distinct(statement.principals[*].type) : type => flatten([for p in statement.principals : p.identifiers if p.type == type])
             }
+          },
+          {
             Action   = statement.actions
             Resource = statement.resources
           },

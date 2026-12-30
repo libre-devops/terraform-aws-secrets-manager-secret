@@ -78,8 +78,9 @@ variable "secrets" {
 
     POLICY: IAM decides who reads a secret. policy_statements puts a policy on the secret itself,
     for what IAM cannot grant on its own, such as another account. Each statement takes actions
-    and principals, with optional sid, effect (Allow), resources (["*"], which in a policy on a
-    secret means this secret) and conditions. policy takes the whole policy as a JSON string
+and principals, with optional sid, effect (Allow), resources (["*"], which in a policy on a
+    secret means this secret) and conditions. A principal has a type (AWS, Service, Federated or
+    CanonicalUser) and identifiers; type * with identifiers ["*"] is everyone, for a Deny. policy takes the whole policy as a JSON string
     instead; whether it is set must be known at plan, so use policy_statements for a policy that
     names something made in the same apply.
 
@@ -233,6 +234,17 @@ variable "secrets" {
       for s in values(var.secrets) : [for statement in s.policy_statements : contains(["Allow", "Deny"], statement.effect) && length(statement.actions) > 0 && length(statement.principals) > 0]
     ]))
     error_message = "Each policy_statements entry needs effect Allow or Deny, at least one action and at least one principal."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for s in values(var.secrets) : [
+        for statement in s.policy_statements : [
+          for p in statement.principals : contains(["AWS", "Service", "Federated", "CanonicalUser"], p.type) || (p.type == "*" && p.identifiers == tolist(["*"]) && length(statement.principals) == 1)
+        ]
+      ]
+    ]))
+    error_message = "A principal's type must be AWS, Service, Federated or CanonicalUser. For everyone, give one principal of type * with identifiers [\"*\"], and narrow it with conditions."
   }
 
   validation {

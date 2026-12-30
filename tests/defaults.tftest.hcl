@@ -316,6 +316,11 @@ run "policy_from_statements" {
   }
 
   assert {
+    condition     = jsondecode(aws_secretsmanager_secret_policy.this["ldo/tst/shared"].policy).Statement[1].Principal == "*"
+    error_message = "A principal of type * should be written as the string \"*\": AWS refuses a map with a key of *."
+  }
+
+  assert {
     condition     = output.secrets["ldo/tst/shared"].has_policy == true
     error_message = "The secrets output should say the secret has a policy."
   }
@@ -763,6 +768,21 @@ run "refuses_a_description_that_is_too_long" {
   variables {
     secrets = {
       "ldo/tst/a" = { generate = true, description = join("", [for i in range(205) : "aaaaaaaaaa"]) }
+    }
+  }
+
+  expect_failures = [var.secrets]
+}
+
+run "refuses_a_principal_type_iam_does_not_have" {
+  command = plan
+
+  variables {
+    secrets = {
+      "ldo/tst/a" = {
+        generate          = true
+        policy_statements = [{ actions = ["secretsmanager:GetSecretValue"], principals = [{ type = "Role", identifiers = ["arn:aws:iam::111122223333:role/app"] }] }]
+      }
     }
   }
 
