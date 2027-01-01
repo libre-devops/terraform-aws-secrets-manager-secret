@@ -5,6 +5,24 @@
 
 # The provider checks that a policy is put on a well formed ARN, so the mock hands one out.
 mock_provider "aws" {
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "eu-west-2"
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111122223333"
+    }
+  }
+
   mock_resource "aws_secretsmanager_secret" {
     defaults = {
       arn = "arn:aws:secretsmanager:eu-west-2:111122223333:secret:mock-AbCdEf"
@@ -502,6 +520,11 @@ run "warns_without_secrets" {
   command = plan
 
   expect_failures = [check.has_secrets]
+
+  assert {
+    condition     = output.read_policy_json == null && length(output.read_policy_json_by_secret) == 0
+    error_message = "With no secrets there is no policy to write."
+  }
 }
 
 run "warns_on_no_recovery_window" {

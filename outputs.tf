@@ -8,6 +8,16 @@ output "kms_key_ids" {
   value       = { for name, s in aws_secretsmanager_secret.this : name => s.kms_key_id }
 }
 
+output "read_policy_json" {
+  description = "IAM policy, as JSON, that lets its holder read every secret of this module, its value and its details, and decrypt with their customer keys through Secrets Manager. It does not list, write or rotate secrets, and does not cover replicas. Known after the first apply, because AWS ends a secret's ARN with six characters of its own. Null without secrets."
+  value       = length(var.secrets) == 0 ? null : local.read_policies["*"]
+}
+
+output "read_policy_json_by_secret" {
+  description = "Map of secret name to an IAM policy, as JSON, that lets its holder read that secret only. Known after the first apply."
+  value       = { for name in keys(var.secrets) : name => local.read_policies[name] }
+}
+
 output "regions" {
   description = "Map of secret name to the Region the secret is in."
   value       = { for name, s in aws_secretsmanager_secret.this : name => s.region }

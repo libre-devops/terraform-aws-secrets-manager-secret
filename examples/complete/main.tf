@@ -2,12 +2,19 @@ data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
+# The role or user Terraform is running as, without the session's name: who may assume the reader
+# below.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
 locals {
   region         = lookup(var.regions, var.loc, "eu-west-2")
   replica_region = lookup(var.regions, var.replica_loc, "eu-west-1")
 
-  rg_name  = "rg-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
-  key_name = "kms-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  reader_role = "role-${var.short}-${terraform.workspace}-secrets-read"
 
   # Secrets Manager has no vault, so a path in the name groups the secrets.
   path = "${var.short}/${terraform.workspace}/secrets-complete"
@@ -167,6 +174,24 @@ module "secrets" {
       replicas = {
         (local.replica_region) = {}
       }
+    }
+  }
+}
+
+# A role that holds the read policy of the encrypted secret and nothing else, which is all that a
+# workload needs to read it. Whoever runs this apply may assume it. The self-test does, to show that
+# the policy is enough and lets through nothing else.
+module "iam_role" {
+  source  = "libre-devops/iam-role/aws"
+  version = "~> 6.0"
+
+  tags = module.rg.tags[local.rg_name]
+
+  roles = {
+    (local.reader_role) = {
+      description     = "Reads ${local.path}/encrypted, and nothing else."
+      trust           = { aws_principals = [data.aws_iam_session_context.current.issuer_arn] }
+      inline_policies = { read-secret = { json = module.secrets.read_policy_json_by_secret["${local.path}/encrypted"] } }
     }
   }
 }

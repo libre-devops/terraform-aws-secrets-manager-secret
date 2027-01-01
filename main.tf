@@ -5,6 +5,17 @@
 # A secret takes its value from one place: generate (an ephemeral random_password), secret_values
 # (ephemeral), secret_values_in_state or secret_binaries_in_state (kept in state), or nowhere here
 # (write_value = false), for a secret that rotation or another writer fills.
+#
+# The module also writes the IAM policy that lets a reader read these secrets and nothing else.
+
+# The partition and the Region are in the provider already. The account id is asked of AWS.
+data "aws_partition" "current" {}
+
+data "aws_region" "current" {
+  region = var.region
+}
+
+data "aws_caller_identity" "current" {}
 
 locals {
   # Only the values are secret, so the names are unmarked: left sensitive, they would mark every
@@ -46,6 +57,65 @@ locals {
         )
       ]
     }) if length(s.policy_statements) > 0
+  }
+
+  # The customer key of each secret as an ARN, in a list that is empty without one. The AWS managed
+  # key lets every identity in the account decrypt through Secrets Manager.
+  kms_arn_prefix = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:"
+  customer_keys = {
+    for name, s in var.secrets : name => [
+      for key in s.kms_key_id == null ? [] : [s.kms_key_id] :
+      startswith(key, "arn:") ? key : "${local.kms_arn_prefix}${startswith(key, "alias/") ? key : "key/${key}"}"
+      if !endswith(key, "alias/aws/secretsmanager")
+    ]
+  }
+
+  # The secrets in each read policy: one policy for each secret, and * for all of them, which no
+  # secret can be called.
+  read_secrets = merge(
+    { "*" = keys(var.secrets) },
+    { for name in keys(var.secrets) : name => [name] }
+  )
+  read_keys           = { for policy, names in local.read_secrets : policy => distinct(flatten([for name in names : local.customer_keys[name]])) }
+  via_secrets_manager = { "kms:ViaService" = "secretsmanager.${data.aws_region.current.region}.amazonaws.com" }
+
+  # The ARNs are the provider's: AWS ends each with six characters of its own. jsonencode is never
+  # null, even when an ARN is not known until apply, so another module can tell at plan that it was
+  # given a policy.
+  read_policies = {
+    for policy, names in local.read_secrets : policy => jsonencode({
+      Version = "2012-10-17"
+      Statement = concat(
+        [{
+          Sid      = "ReadSecrets"
+          Effect   = "Allow"
+          Action   = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
+          Resource = [for name in names : aws_secretsmanager_secret.this[name].arn]
+        }],
+        [
+          for keys in [[for key in local.read_keys[policy] : key if strcontains(key, ":key/")]] : {
+            Sid       = "DecryptSecrets"
+            Effect    = "Allow"
+            Action    = ["kms:Decrypt"]
+            Resource  = keys
+            Condition = { StringEquals = local.via_secrets_manager }
+          } if length(keys) > 0
+        ],
+        # A policy cannot name a key by its alias, so this one asks for a key that has the alias.
+        [
+          for aliases in [[for key in local.read_keys[policy] : key if strcontains(key, ":alias/")]] : {
+            Sid      = "DecryptSecretsByAlias"
+            Effect   = "Allow"
+            Action   = ["kms:Decrypt"]
+            Resource = distinct([for alias in aliases : replace(alias, "/:alias/.*$/", ":key/*")])
+            Condition = {
+              StringEquals               = local.via_secrets_manager
+              "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = distinct([for alias in aliases : regex("alias/.*$", alias)]) }
+            }
+          } if length(aliases) > 0
+        ]
+      )
+    })
   }
 }
 

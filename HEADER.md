@@ -52,7 +52,39 @@ the secret, the module leaves it alone: it writes again only when that number go
 
 The outputs are maps by secret name. `arns` is what other modules and IAM policies take as the
 secret; `version_ids`, `kms_key_ids`, `replica_regions`, `rotation_enabled`, `regions` and `tags`
-describe the secrets, and `secrets` holds all of it. No output carries a value.
+describe the secrets, and `secrets` holds all of it. `read_policy_json` and
+`read_policy_json_by_secret` are the IAM policies of [who can read a secret](#who-can-read-a-secret).
+No output carries a value.
+
+### Who can read a secret
+
+`read_policy_json` is an IAM policy that lets its holder read every secret of the module call and
+nothing else, and `read_policy_json_by_secret` has a policy for each secret. Give one to a role in the
+secret's account as an inline policy, as in [Usage](#usage), and it can read the secret.
+
+- It allows `secretsmanager:GetSecretValue`, which also reads
+  [the earlier versions](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html)
+  that the secret still has, and `secretsmanager:DescribeSecret`, which gives the secret's details and no
+  value. The caching clients [need both](https://docs.aws.amazon.com/secretsmanager/latest/userguide/retrieving-secrets_cache-python.html).
+- For a key of your own it allows [`kms:Decrypt`](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_iam-policies.html),
+  [through Secrets Manager only](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-authz).
+  The key's policy has to leave access to IAM, as that of
+  [terraform-aws-kms-key](https://github.com/libre-devops/terraform-aws-kms-key) does. The AWS managed
+  key needs no statement: it [lets every user of the account](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-policies)
+  decrypt through Secrets Manager.
+- It leaves out `secretsmanager:ListSecrets` and `secretsmanager:BatchGetSecretValue`, which
+  [cannot be held to one secret](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssecretsmanager.html).
+- It names each secret by its full ARN. AWS
+  [ends that with six characters of its own](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_iam-policies.html#auth-and-access_examples_wildcard),
+  so the policy is known after the first apply, and a secret made again under the same name is a
+  different one to it.
+- It does not cover the copies of a secret in other Regions, which
+  [have ARNs of their own](https://docs.aws.amazon.com/secretsmanager/latest/userguide/replicate-secrets.html).
+- Give `kms_key_id` as the key's ARN. An IAM policy
+  [cannot name a key by its alias](https://docs.aws.amazon.com/kms/latest/developerguide/alias-authorization.html),
+  so for an alias the policy allows whichever key has that alias at the time.
+- A role takes [10,240 characters](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+  of inline policy. Give a role that reads a few of many secrets the policies `_by_secret`.
 
 ### Policy, replicas and rotation
 
@@ -89,6 +121,7 @@ use it so that they can be applied again.
 | Azure | AWS | Notes |
 |-------|-----|-------|
 | Azure Key Vault (secrets) | AWS Secrets Manager | A Key Vault secret lives in a vault, which holds the access model, the network rules and the soft delete settings. A Secrets Manager secret stands on its own, with IAM, an optional policy of its own, and its own wait before deletion: 7 to 30 days, or none, where Key Vault keeps a deleted secret for 7 to 90. Secrets Manager can also rotate a secret and copy it to other Regions. |
+| Key Vault Secrets User role assignment | An IAM policy on the reader's role | `read_policy_json` and `read_policy_json_by_secret`. |
 | Azure Key Vault (the vault) | None | There is nothing to create before the first secret. A path in the secret's name does the grouping. |
 | Azure Key Vault (keys) | AWS KMS | Not in this module. `kms_key_id` takes a key that exists: see [terraform-aws-kms-key](https://github.com/libre-devops/terraform-aws-kms-key). |
 | Azure Key Vault (certificates) | AWS Certificate Manager | Not in this module. |
@@ -125,6 +158,15 @@ module "next" {
 }
 ```
 
+A role that reads the secret, here with
+[terraform-aws-iam-role](https://github.com/libre-devops/terraform-aws-iam-role):
+
+```hcl
+      inline_policies = {
+        read-secret = { json = module.secrets.read_policy_json_by_secret[local.database_secret_name] }
+      }
+```
+
 A secret that a role in another account reads needs a key of your own and a statement for that
 role:
 
@@ -147,7 +189,7 @@ role:
 
 - [`examples/minimal`](./examples/minimal) - one generated secret, required inputs only.
 - [`examples/complete`](./examples/complete) - every way to give a value, a key of your own, a
-  policy on a secret and a replica, in a resource group.
+  policy on a secret, a role that reads that secret, and a replica, in a resource group.
 
 ## Terraform policy
 

@@ -16,9 +16,10 @@
 
 Six secrets in a resource group: a value from the caller that never touches state, a value and a
 binary value kept in state, and three generated values: a plain one, one encrypted with a key of
-your own that carries a policy, and one copied to a second Region. The environment comes from the
-Terraform workspace (`terraform.workspace`), not a variable. Run it with `just e2e complete`, which applies
-the stack then always destroys it.
+your own that carries a policy, and one copied to a second Region. A role holds the module's read
+policy for the encrypted secret and nothing else, and whoever applies the example may assume it. The
+environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it with
+`just e2e complete`, which applies the stack then always destroys it.
 
 The secrets have `recovery_window_in_days = 0`, so that the example can be applied again: destroy
 deletes them at once, with no way back. The KMS key stays pending deletion for 30 days, which costs
@@ -34,12 +35,19 @@ data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
+# The role or user Terraform is running as, without the session's name: who may assume the reader
+# below.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
 locals {
   region         = lookup(var.regions, var.loc, "eu-west-2")
   replica_region = lookup(var.regions, var.replica_loc, "eu-west-1")
 
-  rg_name  = "rg-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
-  key_name = "kms-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-secrets-001"
+  reader_role = "role-${var.short}-${terraform.workspace}-secrets-read"
 
   # Secrets Manager has no vault, so a path in the name groups the secrets.
   path = "${var.short}/${terraform.workspace}/secrets-complete"
@@ -202,6 +210,24 @@ module "secrets" {
     }
   }
 }
+
+# A role that holds the read policy of the encrypted secret and nothing else, which is all that a
+# workload needs to read it. Whoever runs this apply may assume it. The self-test does, to show that
+# the policy is enough and lets through nothing else.
+module "iam_role" {
+  source  = "libre-devops/iam-role/aws"
+  version = "~> 6.0"
+
+  tags = module.rg.tags[local.rg_name]
+
+  roles = {
+    (local.reader_role) = {
+      description     = "Reads ${local.path}/encrypted, and nothing else."
+      trust           = { aws_principals = [data.aws_iam_session_context.current.issuer_arn] }
+      inline_policies = { read-secret = { json = module.secrets.read_policy_json_by_secret["${local.path}/encrypted"] } }
+    }
+  }
+}
 ```
 
 ## Requirements
@@ -223,6 +249,7 @@ module "secrets" {
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| <a name="module_iam_role"></a> [iam\_role](#module\_iam\_role) | libre-devops/iam-role/aws | ~> 6.0 |
 | <a name="module_kms"></a> [kms](#module\_kms) | libre-devops/kms-key/aws | ~> 6.0 |
 | <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/resource-group/aws | ~> 6.0 |
 | <a name="module_secrets"></a> [secrets](#module\_secrets) | ../../ | n/a |
@@ -234,6 +261,7 @@ module "secrets" {
 | ---- | ---- |
 | [random_password.shared](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/password) | resource |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
+| [aws_iam_session_context.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_session_context) | data source |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
 
 ## Inputs
@@ -252,6 +280,10 @@ module "secrets" {
 | Name | Description |
 | ---- | ----------- |
 | <a name="output_arns"></a> [arns](#output\_arns) | Map of secret name to ARN. |
+| <a name="output_database_secret"></a> [database\_secret](#output\_database\_secret) | Name of a secret that the reader role cannot read. |
+| <a name="output_encrypted_secret"></a> [encrypted\_secret](#output\_encrypted\_secret) | Name of the secret that the reader role reads. |
+| <a name="output_read_policy_json_by_secret"></a> [read\_policy\_json\_by\_secret](#output\_read\_policy\_json\_by\_secret) | Map of secret name to the IAM policy of whoever reads that secret. |
+| <a name="output_reader_role_name"></a> [reader\_role\_name](#output\_reader\_role\_name) | Name of the role that holds the read policy of the encrypted secret and nothing else. |
 | <a name="output_replica_regions"></a> [replica\_regions](#output\_replica\_regions) | Map of secret name to the Regions it is copied to. |
 | <a name="output_secrets"></a> [secrets](#output\_secrets) | Map of secret name to what was built, with no value. |
 | <a name="output_version_ids"></a> [version\_ids](#output\_version\_ids) | Map of secret name to the id of the version Terraform wrote. |
